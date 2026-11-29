@@ -19,6 +19,7 @@ from database.db import settings as S
 from handlers import admin
 from utils.helpers import call, is_admin, notify_owner, render_caption, retry_seconds
 from utils import ads
+from utils import premium
 from utils import support as SUP
 from utils.keyboards import grid, kb, link as url_btn, ub
 from utils.ui import esc, head, hl
@@ -113,9 +114,12 @@ async def check_callback(update, context):
     except TelegramError:
         pass
     if not token:
+        vip = await premium.status_line(user.id)
         await call(context.bot.send_message, q.message.chat_id,
-                   head("✅", "Verified", f"OPEN A FILE LINK TO GET YOUR FILES.\n\n📊 LIMIT ▸ <b>{db.limit_value()}</b> LINKS PER DAY"),
-                   reply_markup=SUP.markup())
+                   head("✅", "Verified", "OPEN A FILE LINK TO GET YOUR FILES.\n\n"
+                        + (vip if vip and premium.unlimited() else f"📊 LIMIT ▸ <b>{db.limit_value()}</b> LINKS PER DAY"
+                           + (f"\n{vip}" if vip else ""))),
+                   reply_markup=await premium.attach_for(user.id, SUP.markup()))
         return
     link = await link_task
     if not link:
@@ -162,15 +166,17 @@ def _caption_override():
 
 
 async def _limit_reached(bot, chat_id: int):
+    pitch = ("\n" + hl("GO 💎 PREMIUM FOR NO ADS" + (" AND NO DAILY LIMIT." if premium.unlimited() else "."))) if premium.ready() else ""
     await call(bot.send_message, chat_id,
-               head("🚫", "Daily Limit Reached", f"ONLY <b>{db.limit_value()}</b> LINKS PER DAY.\n" + hl("COME BACK TOMORROW (RESETS 12:00 AM IST).")),
-               parse_mode=ParseMode.HTML, reply_markup=SUP.markup())
+               head("🚫", "Daily Limit Reached", f"ONLY <b>{db.limit_value()}</b> LINKS PER DAY.\n" + hl("COME BACK TOMORROW (RESETS 12:00 AM IST).") + pitch),
+               parse_mode=ParseMode.HTML, reply_markup=await premium.attach_for(chat_id, SUP.markup()))
 
 
 async def request_access(bot, chat_id: int, link: dict):
     """Entry point for a user who passed force-subscribe: cooldown -> daily limit -> Monetag ad gate -> files."""
     free = bool(link.get("no_ads"))              # Duo Reel post: the image link is a free preview (no ad, no limit)
-    if not is_admin(chat_id):
+    vip = not is_admin(chat_id) and await premium.is_active(chat_id)   # Premium member: no ad gate, no cooldown
+    if not is_admin(chat_id) and not vip:
         wait = COOLDOWN_SECONDS - (time.monotonic() - _last_open.get(chat_id, 0.0))
         if wait > 0:
             await call(bot.send_message, chat_id,
@@ -184,7 +190,7 @@ async def request_access(bot, chat_id: int, link: dict):
         if not free and cost and S.get("ads_enabled") and await db.used_today(chat_id) + cost > db.limit_value():
             await _limit_reached(bot, chat_id)                  # don't make them watch an ad for nothing
             return
-    if not free and await ads.gate(bot, chat_id, link):         # Mini App button sent; files follow after the ad
+    if not free and not vip and await ads.gate(bot, chat_id, link):   # Mini App button sent; files follow after the ad
         return
     await deliver(bot, chat_id, link)
 
@@ -195,7 +201,8 @@ async def deliver(bot, chat_id: int, link: dict):
     if not ids:
         await _unavailable(bot, chat_id)
         return
-    if is_admin(chat_id) or link.get("no_ads"):      # admins and free preview links: no daily-limit count
+    vip = premium.unlimited() and await premium.is_active(chat_id)   # Premium members (Panel -> Premium -> Unlimited)
+    if is_admin(chat_id) or link.get("no_ads") or vip:      # admins, free preview links, Premium: no daily-limit count
         await _deliver(bot, chat_id, {**link, "ids": ids})
         return
 
@@ -220,7 +227,8 @@ async def deliver(bot, chat_id: int, link: dict):
         text += "\n🚫 LIMIT REACHED. RESETS 12:00 AM IST."
     if SUP.available():
         text += "\n🛟 VIDEO NOT PLAYING OR ANY PROBLEM? TAP BELOW."
-    await call(bot.send_message, chat_id, text, parse_mode=ParseMode.HTML, reply_markup=SUP.markup(link["_id"]))
+    await call(bot.send_message, chat_id, text, parse_mode=ParseMode.HTML,
+               reply_markup=await premium.attach_for(chat_id, SUP.markup(link["_id"])))
 
 
 async def _deliver(bot, chat_id: int, link: dict) -> int:

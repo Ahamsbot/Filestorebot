@@ -23,6 +23,7 @@ from handlers import autoposter as _autoposter  # noqa: F401  (registers the Aut
 from handlers import zipvault as _zipvault      # noqa: F401  registers the Vault Pack ZIP upload + thumbnail screens
 from handlers import backup as _backup          # noqa: F401  registers the Backup / Restore screens
 from handlers import analytics as _analytics    # noqa: F401  registers the Earnings / Analytics screens
+from handlers import premium as _premium_panel  # noqa: F401  registers the Premium (FamGateway) panel screens
 from handlers import transfer as _transfer      # noqa: F401  registers the Transfer screens (user-account channel copy)
 from handlers import usage as _usage            # noqa: F401  registers the VPS Usage / Plan advice screens
 from handlers import joinreq                    # Join Request Approval (silent, ON/OFF per channel / group)
@@ -38,6 +39,7 @@ from utils.scheduler import autodelete_loop
 from utils.autoposter import autopost_loop
 from utils.batch import worker_loop as batch_loop
 from utils.usage import usage_loop
+from utils.premium import expiry_loop as premium_loop
 
 logging.basicConfig(format="%(asctime)s | %(levelname)s | %(name)s | %(message)s", level=config.LOG_LEVEL)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # don't log every Bot API call (leaks the token)
@@ -53,6 +55,7 @@ async def post_init(app):
     app.bot_data["bt"] = asyncio.create_task(batch_loop(app.bot))        # Vault Pack worker (imgbb / Telegraph, resumable)
     app.bot_data["bk"] = asyncio.create_task(backup_loop(app.bot))      # daily auto-backup to the owner
     app.bot_data["us"] = asyncio.create_task(usage_loop())              # VPS usage sampler (CPU / RAM / bandwidth)
+    app.bot_data["pm"] = asyncio.create_task(premium_loop(app.bot))     # Premium: expiry reminders
     app.bot_data["sup"] = asyncio.create_task(support.runtime.boot(app.bot))   # reconnect the Support Bot
     app.bot_data["reg"] = asyncio.create_task(register_bot(app.bot.username))   # links -> this bot (Cloudflare Worker)
     log.info("Bot @%s started (web on :%s, MTProto %s)", app.bot.username, config.PORT,
@@ -66,7 +69,7 @@ async def post_shutdown(app):
     await mtproto.stop()
     from utils.transfer import session as _tr_session
     await _tr_session.stop()
-    for key in ("gc", "ap", "bt", "bk", "us", "sup"):
+    for key in ("gc", "ap", "bt", "bk", "us", "pm", "sup"):
         task = app.bot_data.get(key)
         if task:
             task.cancel()

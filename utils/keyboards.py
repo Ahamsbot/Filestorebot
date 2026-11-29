@@ -104,6 +104,7 @@ def users_panel(owner: bool):
 def monetization_panel(owner: bool):
     items = [("📺 Ads (Monetag)", "adm:ads")]
     if owner:
+        items.append(("💎 Premium", "adm:prem"))
         items.append(("📈 Earnings", "adm:an"))
     return kb(grid(items), ub("🔙 Back", "adm:home"))
 

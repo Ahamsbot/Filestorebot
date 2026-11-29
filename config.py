@@ -41,3 +41,9 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 
 # Storage quota of your MongoDB plan in MB (Atlas free M0 = 512) - used for the "storage left" bar in Stats
 MONGO_LIMIT_MB = float(os.getenv("MONGO_LIMIT_MB", "512"))
+
+# Premium plans paid through FamGateway (https://famgateway.in). All optional: the API key can also be pasted in
+# Panel -> Monetization -> Premium. Webhook secret: only if your FamGateway dashboard shows a separate "Secret Key".
+FAMGATEWAY_API_KEY = os.getenv("FAMGATEWAY_API_KEY", "").strip()
+FAMGATEWAY_SECRET = os.getenv("FAMGATEWAY_SECRET", "").strip()
+FAMGATEWAY_URL = os.getenv("FAMGATEWAY_URL", "https://famgateway.in").strip().rstrip("/")

@@ -16,6 +16,14 @@ Ads rotation (NEW)
   * no-fill / blocked network -> the SAME ad is served by the OTHER network (failover) before anything else happens
   * Adsgram verification: Adsgram "Reward URL" (server to server) -> /adsgram/reward -> one reward = one ad (consumed once)
 
+Direct-Link ads (Monetag Direct Link / Adsterra Direct Link)  - provider ids "mtdl" / "asdl"
+  * the Mini App asks /api/ad/dl_open -> gets OUR tracking URL  /go/<one-time token>
+  * the user's browser hits /go/<token>: the SERVER stamps dl_at (real click, server clock) and 302-redirects to the direct link
+  * the user must stay >= 15 s (DL_MIN_SECS, can only be raised in the panel, never lowered), then taps "Verify"
+  * /api/ad/dl_verify checks  now - dl_at >= secs  on the server -> dl_ok  (client timers are only decoration)
+  * direct links send NO server-to-server callback, so "user really stayed on the ad page" can not be proven - only
+    "the link was really opened and N seconds really passed". Keep that in mind when pricing / trusting this mode.
+
 Anti-bypass
   * every API call carries Telegram initData that is HMAC-verified with the bot token (user can't be spoofed)
   * a session belongs to one user, one link, works once, expires in 30 minutes
@@ -46,11 +54,14 @@ import config
 from database import db
 from database.db import settings as S
 from utils.ads_page import PAGE
+from utils import premium
 from utils import support as SUP
 from utils.helpers import call, is_admin, notify_owner
 
 log = logging.getLogger(__name__)
 
+DL_PROVS = ("mtdl", "asdl")   # Direct-Link providers: Monetag / Adsterra
+DL_MIN_SECS = 15              # HARD floor: the panel may raise the wait, never lower it
 AG_SDK = "https://sad.adsgram.ai/js/sad.min.js"   # Adsgram SDK (only this host is allowed)
 AG_DUP_WINDOW = 5            # seconds: two Adsgram reward callbacks this close are one retry, not two ads
 AG_REWARD_TTL = 600          # seconds an unused Adsgram reward stays valid
@@ -97,6 +108,22 @@ def ag_ready() -> bool:
     return bool(S.get("ads_ag_enabled")) and bool(ag_block())
 
 
+def dl_url(prov: str) -> str:
+    """Direct link of a Direct-Link provider ('' = not set / not https)."""
+    key = {"mtdl": "ads_dl_mt", "asdl": "ads_dl_as"}.get(prov)
+    u = str(S.get(key) or "").strip() if key else ""
+    return u if re.fullmatch(r"https://[^\s'\"<>]+", u) else ""
+
+
+def dl_secs() -> int:
+    """Seconds the user must stay after opening a direct link. Never below DL_MIN_SECS (15)."""
+    try:
+        v = int(S.get("ads_dl_secs") or DL_MIN_SECS)
+    except (TypeError, ValueError):
+        v = DL_MIN_SECS
+    return max(DL_MIN_SECS, min(120, v))
+
+
 def providers() -> list:
     """Networks that can serve an ad right now (order = preference when nothing else decides)."""
     out = []
@@ -104,6 +131,8 @@ def providers() -> list:
         out.append("monetag")
     if ag_ready():
         out.append("adsgram")
+    if S.get("ads_dl_enabled"):
+        out += [p for p in DL_PROVS if dl_url(p)]
     return out
 
 
@@ -119,6 +148,8 @@ def pick_provider(k: int, provs: list) -> str:
     """Pure rotation: ad number k of ONE user -> network. Even spread, e.g. share 50 = M,A,M,A ... share 70 = 7 of 10 Adsgram."""
     if len(provs) == 1:
         return provs[0]
+    if not set(provs) <= {"monetag", "adsgram"}:           # direct links involved -> plain round-robin over everything
+        return provs[k % len(provs)]
     share = ag_share()
     ag = ((k + 1) * share) // 100 > (k * share) // 100
     return "adsgram" if ag else "monetag"
@@ -214,6 +245,8 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
     """Send the 'watch ad' Mini App button. True = gate sent (don't deliver yet), False = deliver right away."""
     if not S.get("ads_enabled"):
         return False
+    if await premium.is_active(chat_id):
+        return False                                     # Premium members never see an ad
     need = await db.link_ads(link)                       # channel-wise (live): how many ads (0 = none)
     if need <= 0:
         return False
@@ -252,9 +285,10 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
             bot.send_message, chat_id,
             f"🎬 <b>WATCH {'AN AD' if need == 1 else f'{need} ADS'} TO UNLOCK</b>\n\n"
             "TAP THE BUTTON AND WATCH TILL THE END. YOUR FILES ARRIVE HERE.\n"
-            "⚠️ TURN OFF ANY <b>AD BLOCKER / PRIVATE DNS</b> FIRST.",
+            "⚠️ TURN OFF ANY <b>AD BLOCKER / PRIVATE DNS</b> FIRST."
+            + ("\n\n💎 OR GO <b>PREMIUM</b>: NO ADS, FILES ARRIVE AT ONCE." if premium.ready() else ""),
             reply_markup=M([[B("🎬 WATCH AD & GET FILES",
-                               web_app=WebAppInfo(url=f"{config.BASE_URL}/ad?s={sid}"))]] + SUP.row(link["_id"])),
+                               web_app=WebAppInfo(url=f"{config.BASE_URL}/ad?s={sid}"))]] + premium.row() + SUP.row(link["_id"])),
             parse_mode=ParseMode.HTML)
         await db.ads_col.update_one({"_id": sid}, {"$set": {"msg_id": msg.message_id}})
         await db.stat_inc(gates=1)
@@ -312,6 +346,8 @@ def _verified(s) -> bool:
     """Has this user really earned the files? (computed on the server only)"""
     if s.get("fallback"):
         return True
+    if s.get("prov") in DL_PROVS:                           # direct link: ONLY dl_verify (server clock) can set dl_ok
+        return bool(s.get("dl_ok"))
     if not s.get("shown"):
         return False
     need_pb = S.get("ads_ag_postback") if s.get("prov") == "adsgram" else S.get("ads_postback")
@@ -340,7 +376,8 @@ async def api_init(request):
         state = "done"
     return _reply(state=state, zone=zone(), sdk=sdk_url(), tries=int(S.get("ads_tries") or 3),
                   strict=bool(S.get("ads_block_adblock")), postback=bool(S.get("ads_postback")),
-                  probes=PROBES, provs=providers(), ag_block=ag_block() if ag_ready() else "", ag_sdk=AG_SDK)
+                  probes=PROBES, provs=providers(), ag_block=ag_block() if ag_ready() else "", ag_sdk=AG_SDK,
+                  dl_secs=dl_secs())
 
 
 async def api_probe(request):
@@ -379,10 +416,13 @@ async def api_attempt(request):
     if not provs:
         return _reply(ok=False, state="closed")
     prov = choose_provider(s, provs)                          # decided here, on the server
+    tok = secrets.token_urlsafe(12) if prov in DL_PROVS else None
     await db.ads_col.update_one({"_id": s["_id"]}, {"$inc": {"attempts": 1},
                                                     "$set": {"attempt_started": now, "shown": False, "prov": prov,
-                                                             "ad_seen": False}})
-    return _reply(ok=True, ymid=s["_id"], n=s["attempts"] + 1, prov=prov)
+                                                             "ad_seen": False, "dl_tok": tok, "dl_at": 0.0,
+                                                             "dl_ok": False}})
+    # ymid = session id + attempt number: a postback of an OLDER attempt (or of another ad of the same gate) can never confirm this one
+    return _reply(ok=True, ymid=f"{s['_id']}{s['attempts'] + 1:02x}", n=s["attempts"] + 1, prov=prov, secs=dl_secs())
 
 
 async def api_shown(request):
@@ -390,7 +430,7 @@ async def api_shown(request):
     body, s = await _auth(request)
     if _closed(s):
         return _reply(state="closed")
-    if s["outcome_n"] >= s["attempts"]:
+    if s["outcome_n"] >= s["attempts"] or s.get("prov") in DL_PROVS:
         return _reply(state="no_attempt")
     elapsed = time.time() - s["attempt_started"]
     r = await db.ads_col.update_one({"_id": s["_id"], "outcome_n": s["outcome_n"]},
@@ -440,7 +480,7 @@ async def api_fail(request):
     body, s = await _auth(request)
     if _closed(s):
         return _reply(state="closed")
-    if s["outcome_n"] >= s["attempts"]:
+    if s["outcome_n"] >= s["attempts"] or s.get("prov") in DL_PROVS:
         return _reply(state="no_attempt")
     reason = str(body.get("reason", "")).strip().lower()[:60]
     prov = s.get("prov") or "monetag"                       # the network the SERVER chose, never the client's word
@@ -490,6 +530,70 @@ async def _fallback_inc(uid: int):
         upsert=True)
 
 
+def _ok_field(s) -> str:
+    return {"adsgram": "ag_ok", "mtdl": "mtdl_ok", "asdl": "asdl_ok"}.get(s.get("prov"), "mt_ok")
+
+
+async def api_dl_open(request):
+    """Direct-Link step 1: hand the Mini App OUR tracking URL (never the raw direct link)."""
+    body, s = await _auth(request)
+    if _closed(s):
+        return _reply(ok=False, state="closed")
+    if s.get("prov") not in DL_PROVS or s["outcome_n"] >= s["attempts"] or not s.get("dl_tok"):
+        return _reply(ok=False, state="no_attempt")
+    if not dl_url(s["prov"]):
+        return _reply(ok=False, state="no_link")
+    return _reply(ok=True, url=f"{config.BASE_URL}/go/{s['dl_tok']}", secs=dl_secs(), opened=bool(s.get("dl_at")))
+
+
+async def go(request):
+    """Direct-Link step 2 (user's browser): stamp the FIRST real click with the server clock, then redirect."""
+    tok = request.match_info.get("tok", "")[:40]
+    hdr = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
+    s = await db.ads_col.find_one({"dl_tok": tok, "status": "open"}) if re.fullmatch(r"[\w-]{8,40}", tok) else None
+    if not s or _closed(s) or s.get("prov") not in DL_PROVS or s["outcome_n"] >= s["attempts"]:
+        return web.Response(text="This link has expired. Go back to Telegram and open your file link again.",
+                            content_type="text/plain", status=410, headers=hdr)
+    url = dl_url(s["prov"])
+    if not url:
+        return web.Response(text="Ad link is not available right now. Go back to Telegram and try again.",
+                            content_type="text/plain", status=503, headers=hdr)
+    await db.ads_col.update_one({"_id": s["_id"], "dl_at": 0.0}, {"$set": {"dl_at": time.time()}})   # first click only
+    raise web.HTTPFound(url, headers=hdr)
+
+
+async def api_dl_verify(request):
+    """Direct-Link step 3: the server clock decides. Needs a real /go click AND >= secs seconds since it."""
+    body, s = await _auth(request)
+    if _closed(s):
+        return _reply(state="closed")
+    if s.get("prov") not in DL_PROVS:
+        return _reply(state="no_attempt")
+    if s.get("dl_ok"):
+        return _reply(state="ready")
+    if s["outcome_n"] >= s["attempts"]:
+        return _reply(state="no_attempt")
+    at = float(s.get("dl_at") or 0)
+    if not at:
+        return _reply(state="not_opened")                   # the link was never opened in a browser
+    secs = dl_secs()
+    left = secs - (time.time() - at)
+    try:
+        away = max(0.0, min(600.0, float(body.get("away") or 0)))   # seconds the Mini App was in the background (client report)
+    except (TypeError, ValueError):
+        away = 0.0
+    if left > 0 or (S.get("ads_dl_strict") and away < secs - 3):
+        # came back too early / never really left: the clock is thrown away -> the link must be opened again
+        await db.ads_col.update_one({"_id": s["_id"], "dl_ok": False}, {"$set": {"dl_at": 0.0}})
+        return _reply(state="early", secs=secs)
+    r = await db.ads_col.update_one({"_id": s["_id"], "status": "open", "outcome_n": s["outcome_n"]},
+                                    {"$set": {"outcome_n": s["attempts"], "shown": True, "dl_ok": True,
+                                              "ad_seen": True, "ad_value": "dl", "ad_seen_at": time.time()}})
+    if not r.modified_count:
+        return _reply(state="no_attempt")
+    return _reply(state="ready")
+
+
 async def api_claim(request):
     body, s = await _auth(request)
     if s["status"] == "done":
@@ -505,12 +609,13 @@ async def api_claim(request):
             {"_id": s["_id"], "status": "open", "done_n": done_n},
             {"$set": {"attempts": 0, "fails": 0, "outcome_n": 0, "attempt_started": 0.0, "ad_seen": False,
                       "shown": False, "exp": time.time() + SESSION_TTL, "prov": None,
+                      "dl_tok": None, "dl_at": 0.0, "dl_ok": False,
                       "failed_prov": [], "blocked_prov": [],
                       "expire_at": _utcnow() + dt.timedelta(seconds=SESSION_TTL + 600)},
              "$inc": {"done_n": 1}})
         if nxt:
             await bump("verified")
-            await bump("ag_ok" if s.get("prov") == "adsgram" else "mt_ok")
+            await bump(_ok_field(s))
         return _reply(ok=True, state="next", done=done_n + 1, need=need)
     taken = await db.ads_col.find_one_and_update({"_id": s["_id"], "status": "open"},
                                                  {"$set": {"status": "done", "done_at": time.time()}})
@@ -518,7 +623,7 @@ async def api_claim(request):
         return _reply(ok=True, state="done")
     await bump("fallback" if s.get("fallback") else "verified")
     if not s.get("fallback"):
-        await bump("ag_ok" if s.get("prov") == "adsgram" else "mt_ok")
+        await bump(_ok_field(s))
     bot = request.app["bot"]
     task = asyncio.create_task(_deliver_after_ad(bot, s))
     _tasks.add(task)
@@ -570,11 +675,33 @@ async def _is_duplicate(q) -> bool:
     return bool(old) and now - (old.get("t") or 0) < DUP_WINDOW
 
 
+_bad_secret: dict = {}   # ip -> [timestamps] of wrong-secret postbacks (brute-force guard)
+
+
+def _client_ip(request) -> str:
+    try:
+        fwd = str(request.headers.get("X-Forwarded-For", "")).split(",")[0].strip()
+        return fwd or str(request.remote or "?")
+    except Exception:
+        return "?"
+
+
 async def postback(request):
     q = request.query
+    ip = _client_ip(request)
+    now = time.time()
+    fails = [t for t in _bad_secret.get(ip, []) if now - t < 300]
+    if len(fails) >= 20:
+        raise web.HTTPTooManyRequests(text="slow down")
     if not hmac.compare_digest(q.get("secret", ""), S.get("ads_secret") or secrets.token_hex(8)):
+        fails.append(now)
+        _bad_secret[ip] = fails
+        if len(_bad_secret) > 5000:
+            _bad_secret.clear()
         raise web.HTTPForbidden(text="bad secret")
-    sid = q.get("ymid", "")[:64]
+    ymid = q.get("ymid", "")[:64]
+    m = re.fullmatch(r"([0-9a-f]{24})([0-9a-f]{2})?", ymid)
+    sid, att = (m.group(1), int(m.group(2), 16) if m.group(2) else None) if m else ("", None)
     if time.time() - (S.get("ads_last_postback") or 0) > 60:
         await S.set("ads_last_postback", time.time())
     ev_type = q.get("event_type")
@@ -588,10 +715,15 @@ async def postback(request):
         if ev_type == "impression" and q.get("reward_event_type") == "valued":
             inc["valued"] = 1
         await db.earn_inc(**inc)                           # UTC day, like Monetag
-    if q.get("event_type") in ("impression", "click") and re.fullmatch(r"[0-9a-f]{24}", sid):
+    if S.get("ads_pb_valued"):                             # strict (default): ONLY a valued impression unlocks
+        good = ev_type == "impression" and q.get("reward_event_type") == "valued"
+    else:                                                  # legacy (weak): any impression / click unlocks
+        good = ev_type in ("impression", "click")
+    if good and sid and att is not None:
         s = await db.ads_col.find_one({"_id": sid})
         tid = q.get("telegram_id", "")
-        if s and (not tid or tid == str(s["uid"])):
+        # only the CURRENT attempt, only a Monetag attempt, only for the same Telegram user
+        if s and s.get("prov") == "monetag" and s.get("attempts") == att and (not tid or tid == str(s["uid"])):
             await db.ads_col.update_one(
                 {"_id": sid, "status": "open"},
                 {"$set": {"ad_seen": True, "ad_value": q.get("reward_event_type", "")[:20],
@@ -640,7 +772,8 @@ def _boot_json() -> str:
     return json.dumps({"zone": zone(), "sdk": sdk_url(), "tries": int(S.get("ads_tries") or 3),
                        "strict": bool(S.get("ads_block_adblock")), "postback": bool(S.get("ads_postback")),
                        "probes": PROBES, "support": SUP.url() or "",
-                       "provs": providers(), "ag_block": ag_block() if ag_ready() else "", "ag_sdk": AG_SDK}).replace("</", "<\\/")
+                       "provs": providers(), "ag_block": ag_block() if ag_ready() else "", "ag_sdk": AG_SDK,
+                       "dl_secs": dl_secs()}).replace("</", "<\\/")
 
 
 async def page(request):
@@ -672,5 +805,8 @@ def setup_routes(app: web.Application):
     app.router.add_post("/api/ad/status", api_status)
     app.router.add_post("/api/ad/fail", api_fail)
     app.router.add_post("/api/ad/claim", api_claim)
+    app.router.add_post("/api/ad/dl_open", api_dl_open)
+    app.router.add_post("/api/ad/dl_verify", api_dl_verify)
+    app.router.add_get("/go/{tok}", go)
     app.router.add_get("/monetag/postback", postback)
     app.router.add_get("/adsgram/reward", ag_reward)
