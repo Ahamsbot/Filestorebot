@@ -53,6 +53,7 @@ ap_groups_col = db["ap_groups"]       # Autoposter SHARE GROUPS: _id=group id, m
 ap_batches_col = db["ap_batches"]     # Vault Pack jobs (post type 3): resumable imgbb / Telegraph / file-store work - utils/batch.py
 vps_col = db["vps_usage"]             # _id="YYYY-MM-DD-HH" (IST): hourly VPS samples (cpu, ram, network) - utils/usage.py
 stats_col = db["daily_stats"]         # _id="YYYY-MM-DD" (IST): views, gates, imp, clk, valued, rev, verified, fallback, blocked
+prem_col = db["premium_orders"]       # Premium orders (FamGateway UPI): _id=our order id, uid, plan, price, status pending/paid/expired
 
 # A user can open at most this many links per day (admins are exempt). One link = 1 count, all its files are sent.
 # Day changes at midnight in this timezone.
@@ -107,6 +108,13 @@ DEFAULTS = {
     "support_group": None,        # {"id": int, "title": str} - forum group where every user gets a topic
     "support_in_posts": True,     # add the "Video not playing? Support" button to autoposter channel posts
     "support_btn": "",            # custom button text ("" = default)
+    # ---- Premium plans paid through FamGateway (utils/premium.py) - configured from Panel -> Monetization -> Premium
+    "prem_enabled": False,        # sell Premium (buttons are shown to users only when ON and the API key is set)
+    "prem_plans": [],             # [{"id","name","days","price","best"}] - empty = built-in defaults
+    "prem_api_key": "",           # FamGateway API key (FAMGATEWAY_API_KEY in .env wins when set)
+    "prem_secret": "",            # FamGateway Secret key for webhook signatures (optional, API key is accepted too)
+    "prem_unlimited": True,       # Premium members also skip the daily link limit
+    "prem_last_webhook": 0,       # time of the last verified FamGateway webhook
     # ---- Backup (utils/backup.py)
     "auto_backup": True,          # send a backup file to the owner every 24 h
     "bk_last": 0,                 # time of the last backup
@@ -133,7 +141,9 @@ class SettingsCache:
 
     async def reset(self, keep=("admins", "db_channel", "ads_secret", "bk_last", "imgbb_key", "imgbb_keys", "telegraph_token",
                                                  "support_token", "support_username", "support_enabled", "support_group",
-                                                 "support_in_posts", "support_btn", "home_channel")):
+                                                 "support_in_posts", "support_btn", "home_channel",
+                                                 "prem_enabled", "prem_plans", "prem_api_key", "prem_secret", "prem_unlimited",
+                                                 "prem_last_webhook")):
         """Restore defaults but keep admins and the database channel."""
         kept = {k: self._data.get(k) for k in keep}
         fresh = copy.deepcopy(DEFAULTS)
@@ -157,6 +167,9 @@ async def init_db():
     await pb_col.create_index("expire_at", expireAfterSeconds=0)
     await vps_col.create_index("expire_at", expireAfterSeconds=0)   # VPS usage history is kept ~13 months
     await ads_col.create_index([("uid", 1), ("status", 1)])
+    await prem_col.create_index("expire_at", expireAfterSeconds=0)   # unpaid orders clean themselves (paid ones have no expire_at)
+    await prem_col.create_index([("uid", 1), ("status", 1)])
+    await prem_col.create_index("paid_at")
     await ap_posts_col.create_index([("chan", 1), ("seq", 1)])
     await ap_posts_col.create_index([("chan", 1), ("posted", 1), ("seq", 1)])
     await ap_posts_col.create_index("batch_id")

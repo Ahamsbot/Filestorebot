@@ -180,3 +180,16 @@ The server picks the network for each attempt. If a network has no ad or is bloc
 Adsgram earnings are in the Adsgram dashboard (partner.adsgram.ai); Monetag earnings stay in 📈 Earnings.
 
 Tests: `python tests/test_ads_rotation.py`
+
+## Premium plans (FamGateway / FamPay UPI)
+Users buy Premium inside Telegram on **our own payment page** (`/premium`, same look as the landing + ad pages) and then open
+every link with **no ads** (and, if "Unlimited" is ON, no daily limit).
+
+Setup (5 min): famgateway.in -> register -> set your UPI ID + email relay -> **API Keys** -> copy the key.
+Bot panel -> 💰 Monetization -> 💎 Premium -> 🔑 API Key (or `FAMGATEWAY_API_KEY` in `.env`) -> 💳 Plans -> Turn ON.
+`BASE_URL` must be a public https URL (the webhook is `BASE_URL/famgateway/webhook`, sent with every order - nothing to paste in FamGateway).
+Test: add a `₹1` plan, buy it yourself, check 📈 Sales. If a payment is not detected, send the dashboard **Secret Key** with 🔐 Secret.
+
+Logos: built-in simple marks are used; for the official ones copy `phonepe.png gpay.png paytm.png bhim.png cred.png fampay.png amazonpay.png upi.png`
+into `static/logos/` (also .svg / .webp) - picked up automatically.
+Tests: `python3 tests/test_premium.py`

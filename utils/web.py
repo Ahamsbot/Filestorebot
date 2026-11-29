@@ -2,6 +2,7 @@
 utils/web.py - aiohttp server.
 
   GET /ad, POST /api/ad/*, GET /monetag/postback   Monetag rewarded-ad Mini App (utils/ads.py)
+  GET /premium, POST /api/prem/*, POST /famgateway/webhook   Premium payment page + FamGateway webhook (utils/premium.py)
   GET /<token>            permanent share link -> redirects to the current bot on Telegram
   GET /, /health          health checks (Koyeb / Render / Heroku / VPS)
 
@@ -15,6 +16,7 @@ from aiohttp import web
 from database import db
 from utils import ads
 from utils import home
+from utils import premium
 
 log = logging.getLogger(__name__)
 LINK_TTL = 30  # seconds: cache link lookups so the redirect doesn't hit Mongo every time
@@ -69,6 +71,7 @@ async def start_web_server(port: int, bot=None):
     app = web.Application()
     app["bot"] = bot
     ads.setup_routes(app)   # /ad (Mini App), /api/ad/*, /monetag/postback
+    premium.setup_routes(app)   # /premium (own payment page), /api/prem/*, /famgateway/webhook, /assets/pay/*
     app.router.add_get("/", home.page)                       # landing page (utils/home.py)
     app.router.add_get("/assets/home-image", home.image)
     app.router.add_get("/health", health)

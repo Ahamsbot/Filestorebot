@@ -46,6 +46,7 @@ import config
 from database import db
 from database.db import settings as S
 from utils.ads_page import PAGE
+from utils import premium
 from utils import support as SUP
 from utils.helpers import call, is_admin, notify_owner
 
@@ -214,6 +215,8 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
     """Send the 'watch ad' Mini App button. True = gate sent (don't deliver yet), False = deliver right away."""
     if not S.get("ads_enabled"):
         return False
+    if await premium.is_active(chat_id):
+        return False                                     # Premium members never see an ad
     need = await db.link_ads(link)                       # channel-wise (live): how many ads (0 = none)
     if need <= 0:
         return False
@@ -252,9 +255,10 @@ async def gate(bot, chat_id: int, link: dict) -> bool:
             bot.send_message, chat_id,
             f"🎬 <b>WATCH {'AN AD' if need == 1 else f'{need} ADS'} TO UNLOCK</b>\n\n"
             "TAP THE BUTTON AND WATCH TILL THE END. YOUR FILES ARRIVE HERE.\n"
-            "⚠️ TURN OFF ANY <b>AD BLOCKER / PRIVATE DNS</b> FIRST.",
+            "⚠️ TURN OFF ANY <b>AD BLOCKER / PRIVATE DNS</b> FIRST."
+            + ("\n\n💎 OR GO <b>PREMIUM</b>: NO ADS, FILES ARRIVE AT ONCE." if premium.ready() else ""),
             reply_markup=M([[B("🎬 WATCH AD & GET FILES",
-                               web_app=WebAppInfo(url=f"{config.BASE_URL}/ad?s={sid}"))]] + SUP.row(link["_id"])),
+                               web_app=WebAppInfo(url=f"{config.BASE_URL}/ad?s={sid}"))]] + premium.row() + SUP.row(link["_id"])),
             parse_mode=ParseMode.HTML)
         await db.ads_col.update_one({"_id": sid}, {"$set": {"msg_id": msg.message_id}})
         await db.stat_inc(gates=1)
