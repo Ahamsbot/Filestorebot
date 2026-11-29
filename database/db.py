@@ -100,6 +100,12 @@ DEFAULTS = {
     "ads_ag_postback": False,     # verify Adsgram ads server-side with the Reward URL (needs Reward URL enabled by Adsgram)
     "ads_ag_share": 50,           # % of ads served by Adsgram, rest Monetag (rotation per user; 0 = Monetag only, 100 = Adsgram only)
     "ads_ag_last": 0,             # time of the last Adsgram reward callback
+    "ads_pb_valued": True,        # Monetag postback verifies ONLY impression + reward_event_type=valued (click / non_valued never unlock)
+    "ads_dl_enabled": False,      # Direct-Link ads (Monetag / Adsterra) on/off
+    "ads_dl_mt": "",              # Monetag Direct Link URL (https)
+    "ads_dl_as": "",              # Adsterra Direct Link URL (https)
+    "ads_dl_strict": False,       # also require the Mini App to have been in the background ~secs (user really left to the ad page)
+    "ads_dl_secs": 15,            # user must stay this long after opening the link (server enforces min 15)
     "ads_nofill_free": False,     # give files without an ad when EVERY network has no ad (False = never, strongest)
     # ---- Support Bot (handlers/support.py): a second bot, one forum topic per user
     "support_token": "",          # token of the Support Bot (sent by the owner in the panel)
@@ -167,6 +173,7 @@ async def init_db():
     await pb_col.create_index("expire_at", expireAfterSeconds=0)
     await vps_col.create_index("expire_at", expireAfterSeconds=0)   # VPS usage history is kept ~13 months
     await ads_col.create_index([("uid", 1), ("status", 1)])
+    await ads_col.create_index("dl_tok", sparse=True)   # /go/<token> lookup of Direct-Link ads
     await prem_col.create_index("expire_at", expireAfterSeconds=0)   # unpaid orders clean themselves (paid ones have no expire_at)
     await prem_col.create_index([("uid", 1), ("status", 1)])
     await prem_col.create_index("paid_at")

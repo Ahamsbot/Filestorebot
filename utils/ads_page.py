@@ -265,6 +265,42 @@ function finalMsg(state){
   else ui("⌛","Session ended","Go back to the chat and open your file link again.");
 }
 
+async function dlFlow(a){
+  /* Direct-Link ad: open our tracking URL, stay >= secs on the ad page, come back, Verify. The SERVER clock decides. */
+  var secs=a.secs||cfg.dl_secs||15, opened=false, away=0, hidAt=0;
+  function hid(){ if(!hidAt) hidAt=Date.now(); }
+  function vis(){ if(hidAt){ away+=(Date.now()-hidAt)/1000; hidAt=0; } }
+  document.addEventListener("visibilitychange",function(){ document.hidden?hid():vis(); });
+  try{ tg.onEvent("deactivated",hid); tg.onEvent("activated",vis); }catch(e){}
+  for(;;){
+    if(!opened){
+      ui("🔗","Open the ad link","Tap the button and stay on the ad page for "+secs+" seconds. Then come back here.",{btn:"Open ad link"});
+      await waitClick();
+      var o=await api("dl_open");
+      if(!o.ok) return false;
+      try{ tg.openLink(o.url,{try_instant_view:false}); }catch(e){ window.open(o.url,"_blank"); }
+      opened=true; away=0;
+      var end=Date.now()+(secs+3)*1000;      /* +3 s grace: the browser needs a moment to open the link */
+      while(Date.now()<end){
+        ui("⏳","Stay on the ad page","Please wait "+Math.ceil((end-Date.now())/1000)+" more seconds, then come back here.",{spin:true});
+        await sleep(250);
+      }
+    }
+    ui("✅","Come back and verify","You must stay "+secs+" seconds on the ad page. Tap Verify when you are done.",{btn:"Verify"});
+    await waitClick();
+    ui("🔐","Verifying…","",{spin:true});
+    vis();
+    var v=await api("dl_verify",{away:Math.round(away)});
+    if(v.state==="ready") return true;
+    if(v.state==="early"){
+      ui("⚠️","You came back too early","The timer was reset. Open the ad link again and stay on it for "+secs+" seconds.",{btn:"Open ad link again"});
+      await waitClick(); opened=false; continue;
+    }
+    if(v.state==="not_opened"){ opened=false; continue; }
+    return false;
+  }
+}
+
 $("sup").onclick=openSupport;
 
 async function run(){
@@ -305,6 +341,13 @@ async function run(){
       finalMsg(a.state); return;
     }
 
+    if(a.prov==="mtdl"||a.prov==="asdl"){
+      var dlOk=false;
+      try{ dlOk=await dlFlow(a); }catch(e){ dlOk=false; }
+      if(dlOk){ if(await claim()) return; }
+      else await sleep(800);
+      continue;
+    }
     ui("🎬","Loading ad…","Watch the ad till the end.",{spin:true});
     var prov=a.prov||"monetag", shown=false, reason="";
     try{

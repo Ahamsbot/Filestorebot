@@ -193,3 +193,24 @@ Test: add a `₹1` plan, buy it yourself, check 📈 Sales. If a payment is not 
 Logos: built-in simple marks are used; for the official ones copy `phonepe.png gpay.png paytm.png bhim.png cred.png fampay.png amazonpay.png upi.png`
 into `static/logos/` (also .svg / .webp) - picked up automatically.
 Tests: `python3 tests/test_premium.py`
+
+## Direct-Link ads (Monetag / Adsterra) - 15 second rule
+
+Panel -> Monetization -> Ads:
+1. `🅼 Monetag DL` / `🅰 Adsterra DL` -> send your Direct Link (https://...).
+2. `🔗 Direct Link: ON`. `⏱ Wait` = 15 / 20 / 30 s (15 is the hard minimum, enforced on the server).
+
+Flow: Mini App -> "Open ad link" -> our `/go/<token>` stamps the click time (server clock) and redirects to the
+direct link -> user stays >= 15 s -> comes back -> "Verify" -> server checks `now - click >= 15 s` -> files.
+
+Early return resets the timer. Optional "Strict away" also needs the Mini App to have been in the background.
+Limit: direct links send no callback, so the bot proves "link opened + 15 s passed", not "user watched the ad page".
+Tests: `python tests/test_ads_directlink.py`
+
+## Monetag postback hardening
+* ymid = session id + attempt number (`<24 hex><2 hex>`): a postback of an older attempt can never confirm a newer one.
+* Panel -> Ads -> `💎 Valued only` (default ON): only `event_type=impression` + `reward_event_type=valued` unlocks files.
+  `click` and `non_valued` are counted in analytics but never unlock. Turn OFF only for debugging.
+* Only a Monetag attempt can be confirmed by the Monetag postback, and only for the same `telegram_id`.
+* 20 wrong-secret postbacks / 5 min / IP -> 429.
+Tests: `python tests/test_ads_postback.py`
